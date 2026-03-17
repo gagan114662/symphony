@@ -228,6 +228,13 @@ Use this only when completion is blocked by missing required tools or missing au
     - Read the PR `Manual QA Plan` comment (when present) and use it to sharpen UI/runtime test coverage for the current change.
     - Run the full PR feedback sweep protocol.
     - Confirm PR checks are passing (green) after the latest changes.
+    - Required minimum checks for handoff: `risk-policy-gate`, `claude-remediation-agent`, and `pr-review-harness` on the current head SHA.
+    - If `pr-review-harness` reports failure, do not move state forward; read the acceptance checklist + evidence output and remediate.
+    - Confirm the PR body/comment includes harness packet markers proving checklist publication:
+      - `<!-- pr-review-checklist:start -->`
+      - `<!-- pr-review-checklist:end -->`
+      - `<!-- pr-review-media:start -->`
+      - `<!-- pr-review-media:end -->`
     - Confirm every required ticket-provided validation/test-plan item is explicitly marked complete in the workpad.
     - Repeat this check-address-verify loop until no outstanding comments remain and checks are fully passing.
     - Re-open and refresh the workpad before state transition so `Plan`, `Acceptance Criteria`, and `Validation` exactly match completed work.
@@ -265,7 +272,8 @@ Use this only when completion is blocked by missing required tools or missing au
 - Acceptance criteria and required ticket-provided validation items are complete.
 - Validation/tests are green for the latest commit.
 - PR feedback sweep is complete and no actionable comments remain.
-- PR checks are green, branch is pushed, and PR is linked on the issue.
+- PR checks are green for current head SHA, including `risk-policy-gate`, `claude-remediation-agent`, and `pr-review-harness`.
+- `pr-review-harness` acceptance checklist is published in PR body/comment (marker block present), and branch is pushed with PR linked on the issue.
 - Required PR metadata is present (`symphony` label).
 - If app-touching, runtime validation/media requirements from `App runtime validation (required)` are complete.
 

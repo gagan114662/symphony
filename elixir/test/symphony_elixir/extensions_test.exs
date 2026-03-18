@@ -372,7 +372,12 @@ defmodule SymphonyElixir.ExtensionsTest do
                "total_tokens" => 12,
                "seconds_running" => 42.5
              },
-             "rate_limits" => %{"primary" => %{"remaining" => 11}}
+             "rate_limits" => %{"primary" => %{"remaining" => 11}},
+             "preflight_failed" => %{
+               "reason" => "{:sampling_preflight_failed, {:codex_error, \"401 Unauthorized\"}}",
+               "message" => "Codex reported an error during sampling preflight: 401 Unauthorized",
+               "failed_at" => state_payload["preflight_failed"] |> Map.fetch!("failed_at")
+             }
            }
 
     conn = get(build_conn(), "/api/v1/MT-HTTP")
@@ -539,6 +544,8 @@ defmodule SymphonyElixir.ExtensionsTest do
     assert html =~ "Offline"
     assert html =~ "Copy ID"
     assert html =~ "Codex update"
+    assert html =~ "Codex preflight blocked dispatch"
+    assert html =~ "401 Unauthorized"
     refute html =~ "data-runtime-clock="
     refute html =~ "setInterval(refreshRuntimeClocks"
     refute html =~ "Refresh now"
@@ -703,7 +710,12 @@ defmodule SymphonyElixir.ExtensionsTest do
         }
       ],
       codex_totals: %{input_tokens: 4, output_tokens: 8, total_tokens: 12, seconds_running: 42.5},
-      rate_limits: %{"primary" => %{"remaining" => 11}}
+      rate_limits: %{"primary" => %{"remaining" => 11}},
+      preflight_failed: %{
+        reason: "{:sampling_preflight_failed, {:codex_error, \"401 Unauthorized\"}}",
+        message: "Codex reported an error during sampling preflight: 401 Unauthorized",
+        failed_at: DateTime.utc_now()
+      }
     }
   end
 

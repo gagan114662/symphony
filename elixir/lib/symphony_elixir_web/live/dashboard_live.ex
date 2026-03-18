@@ -78,6 +78,21 @@ defmodule SymphonyElixirWeb.DashboardLive do
           </p>
         </section>
       <% else %>
+        <%= if @payload.preflight_failed do %>
+          <section class="error-card">
+            <h2 class="error-title">
+              Codex preflight blocked dispatch
+            </h2>
+            <p class="error-copy">
+              <%= @payload.preflight_failed.message %>
+            </p>
+            <p class="error-copy">
+              Last failure:
+              <span class="mono"><%= @payload.preflight_failed.failed_at || "n/a" %></span>
+            </p>
+          </section>
+        <% end %>
+
         <section class="metric-grid">
           <article class="metric-card">
             <p class="metric-label">Running</p>

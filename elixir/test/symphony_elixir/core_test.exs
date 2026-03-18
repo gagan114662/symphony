@@ -613,6 +613,13 @@ defmodule SymphonyElixir.CoreTest do
           state = :sys.get_state(pid)
           assert state.running == %{}
           assert state.claimed == MapSet.new()
+          snapshot = Orchestrator.snapshot(orchestrator_name, 1_000)
+
+          assert snapshot.preflight_failed == %{
+                   reason: "{:sampling_preflight_failed, {:codex_error, \"401 Unauthorized\"}}",
+                   message: "Codex reported an error during sampling preflight: 401 Unauthorized",
+                   failed_at: snapshot.preflight_failed.failed_at
+                 }
         end)
 
       assert log =~ "Codex sampling preflight failed; skipping dispatch this cycle"

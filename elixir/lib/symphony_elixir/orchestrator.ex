@@ -32,6 +32,7 @@ defmodule SymphonyElixir.Orchestrator do
       :max_concurrent_agents,
       :next_poll_due_at_ms,
       :poll_check_in_progress,
+      :codex_preflight_failure,
       running: %{},
       completed: MapSet.new(),
       claimed: MapSet.new(),
@@ -56,6 +57,7 @@ defmodule SymphonyElixir.Orchestrator do
       max_concurrent_agents: Config.max_concurrent_agents(),
       next_poll_due_at_ms: now_ms,
       poll_check_in_progress: false,
+      codex_preflight_failure: nil,
       codex_totals: @empty_codex_totals,
       codex_rate_limits: nil
     }
@@ -239,11 +241,11 @@ defmodule SymphonyElixir.Orchestrator do
   defp maybe_dispatch_candidate_issues(issues, state) when is_list(issues) do
     case AppServer.sampling_preflight() do
       :ok ->
-        choose_issues(issues, state)
+        choose_issues(issues, clear_codex_preflight_failure(state))
 
       {:error, reason} ->
         Logger.error("Codex sampling preflight failed; skipping dispatch this cycle: #{inspect(reason)}")
-        state
+        record_codex_preflight_failure(state, reason)
     end
   end
 
@@ -972,6 +974,7 @@ defmodule SymphonyElixir.Orchestrator do
        retrying: retrying,
        codex_totals: state.codex_totals,
        rate_limits: Map.get(state, :codex_rate_limits),
+       preflight_failed: Map.get(state, :codex_preflight_failure),
        polling: %{
          checking?: state.poll_check_in_progress == true,
          next_poll_in_ms: next_poll_in_ms(state.next_poll_due_at_ms, now_ms),
@@ -1040,6 +1043,45 @@ defmodule SymphonyElixir.Orchestrator do
     do: to_string(pid)
 
   defp codex_app_server_pid_for_update(existing, _update), do: existing
+
+  defp record_codex_preflight_failure(%State{} = state, reason) do
+    %{
+      state
+      | codex_preflight_failure: %{
+          reason: inspect(reason),
+          message: humanize_codex_preflight_failure(reason),
+          failed_at: DateTime.utc_now()
+        }
+    }
+  end
+
+  defp clear_codex_preflight_failure(%State{} = state) do
+    %{state | codex_preflight_failure: nil}
+  end
+
+  defp humanize_codex_preflight_failure({:sampling_preflight_failed, nested_reason}) do
+    humanize_codex_preflight_failure(nested_reason)
+  end
+
+  defp humanize_codex_preflight_failure({:stream_error, message}) when is_binary(message) do
+    "Codex stream error during sampling preflight: #{message}"
+  end
+
+  defp humanize_codex_preflight_failure({:codex_error, message}) when is_binary(message) do
+    "Codex reported an error during sampling preflight: #{message}"
+  end
+
+  defp humanize_codex_preflight_failure(:turn_timeout) do
+    "Codex sampling preflight timed out before a turn completed."
+  end
+
+  defp humanize_codex_preflight_failure(:turn_cancelled) do
+    "Codex sampling preflight was cancelled before a turn completed."
+  end
+
+  defp humanize_codex_preflight_failure(reason) do
+    "Codex sampling preflight failed: #{inspect(reason)}"
+  end
 
   defp session_id_for_update(_existing, %{session_id: session_id}) when is_binary(session_id),
     do: session_id

@@ -20,7 +20,8 @@ defmodule SymphonyElixirWeb.Presenter do
           running: Enum.map(snapshot.running, &running_entry_payload/1),
           retrying: Enum.map(snapshot.retrying, &retry_entry_payload/1),
           codex_totals: snapshot.codex_totals,
-          rate_limits: snapshot.rate_limits
+          rate_limits: snapshot.rate_limits,
+          preflight_failed: preflight_failed_payload(Map.get(snapshot, :preflight_failed))
         }
 
       :timeout ->
@@ -161,6 +162,16 @@ defmodule SymphonyElixirWeb.Presenter do
 
   defp summarize_message(nil), do: nil
   defp summarize_message(message), do: StatusDashboard.humanize_codex_message(message)
+
+  defp preflight_failed_payload(nil), do: nil
+
+  defp preflight_failed_payload(preflight_failed) when is_map(preflight_failed) do
+    %{
+      reason: Map.get(preflight_failed, :reason) || Map.get(preflight_failed, "reason"),
+      message: Map.get(preflight_failed, :message) || Map.get(preflight_failed, "message"),
+      failed_at: iso8601(Map.get(preflight_failed, :failed_at) || Map.get(preflight_failed, "failed_at"))
+    }
+  end
 
   defp due_at_iso8601(due_in_ms) when is_integer(due_in_ms) do
     DateTime.utc_now()

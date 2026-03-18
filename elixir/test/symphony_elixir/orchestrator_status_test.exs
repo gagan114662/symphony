@@ -1498,6 +1498,34 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     assert humanized =~ "auto-answered"
   end
 
+  test "status dashboard surfaces transport failures with detail" do
+    stream_error = %{
+      event: :stream_error,
+      message: %{
+        payload: %{
+          "method" => "codex/event/stream_error",
+          "params" => %{"msg" => %{"message" => "stream disconnected before completion"}}
+        }
+      }
+    }
+
+    codex_error = %{
+      event: :codex_error,
+      message: %{
+        payload: %{
+          "method" => "error",
+          "params" => %{"error" => %{"message" => "sampling failed"}}
+        }
+      }
+    }
+
+    assert StatusDashboard.humanize_codex_message(stream_error) ==
+             "stream error: stream disconnected before completion"
+
+    assert StatusDashboard.humanize_codex_message(codex_error) ==
+             "codex error: sampling failed"
+  end
+
   test "status dashboard enriches wrapper reasoning and message streaming events with payload context" do
     reasoning_message = %{
       event: :notification,

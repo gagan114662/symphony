@@ -538,6 +538,90 @@ defmodule SymphonyElixir.CoreTest do
     assert_due_in_range(due_at_ms, 9_000, 10_500)
   end
 
+  test "orchestrator skips issue dispatch when codex sampling preflight fails" do
+    test_root =
+      Path.join(
+        System.tmp_dir!(),
+        "symphony-elixir-orchestrator-preflight-gate-#{System.unique_integer([:positive])}"
+      )
+
+    orchestrator_name = Module.concat(__MODULE__, :PreflightGateOrchestrator)
+
+    try do
+      workspace_root = Path.join(test_root, "workspaces")
+      codex_binary = Path.join(test_root, "fake-codex")
+      File.mkdir_p!(workspace_root)
+
+      File.write!(codex_binary, """
+      #!/bin/sh
+      count=0
+      while IFS= read -r line; do
+        count=$((count + 1))
+        case "$count" in
+          1)
+            printf '%s\\n' '{"id":1,"result":{}}'
+            ;;
+          2)
+            printf '%s\\n' '{"id":2,"result":{"thread":{"id":"thread-preflight"}}}'
+            ;;
+          3)
+            printf '%s\\n' '{"id":3,"result":{"turn":{"id":"turn-preflight"}}}'
+            ;;
+          4)
+            printf '%s\\n' '{"method":"error","params":{"error":{"message":"401 Unauthorized"}}}'
+            printf '%s\\n' '{"method":"turn/completed"}'
+            exit 0
+            ;;
+          *)
+            exit 0
+            ;;
+        esac
+      done
+      """)
+
+      File.chmod!(codex_binary, 0o755)
+
+      Application.put_env(:symphony_elixir, :memory_tracker_issues, [
+        %Issue{
+          id: "issue-preflight-gate",
+          identifier: "MT-700",
+          title: "Guard dispatch",
+          description: "Do not dispatch when Codex sampling is broken",
+          state: "Todo",
+          url: "https://example.org/issues/MT-700",
+          labels: ["backend"]
+        }
+      ])
+
+      write_workflow_file!(Workflow.workflow_file_path(),
+        tracker_kind: "memory",
+        workspace_root: workspace_root,
+        codex_command: "#{codex_binary} app-server"
+      )
+
+      log =
+        capture_log(fn ->
+          {:ok, pid} = Orchestrator.start_link(name: orchestrator_name)
+
+          on_exit(fn ->
+            if Process.alive?(pid) do
+              Process.exit(pid, :normal)
+            end
+          end)
+
+          Process.sleep(250)
+          state = :sys.get_state(pid)
+          assert state.running == %{}
+          assert state.claimed == MapSet.new()
+        end)
+
+      assert log =~ "Codex sampling preflight failed; skipping dispatch this cycle"
+    after
+      File.rm_rf(test_root)
+      Application.delete_env(:symphony_elixir, :memory_tracker_issues)
+    end
+  end
+
   defp assert_due_in_range(due_at_ms, min_remaining_ms, max_remaining_ms) do
     remaining_ms = due_at_ms - System.monotonic_time(:millisecond)
 

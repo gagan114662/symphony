@@ -8,6 +8,7 @@ defmodule SymphonyElixir.Orchestrator do
   import Bitwise, only: [<<<: 2]
 
   alias SymphonyElixir.{AgentRunner, Config, StatusDashboard, Tracker, Workspace}
+  alias SymphonyElixir.Codex.AppServer
   alias SymphonyElixir.Linear.Issue
 
   @continuation_retry_delay_ms 1_000
@@ -176,7 +177,7 @@ defmodule SymphonyElixir.Orchestrator do
     with :ok <- Config.validate!(),
          {:ok, issues} <- Tracker.fetch_candidate_issues(),
          true <- available_slots(state) > 0 do
-      choose_issues(issues, state)
+      maybe_dispatch_candidate_issues(issues, state)
     else
       {:error, :missing_linear_api_token} ->
         Logger.error("Linear API token missing in WORKFLOW.md")
@@ -229,6 +230,19 @@ defmodule SymphonyElixir.Orchestrator do
         state
 
       false ->
+        state
+    end
+  end
+
+  defp maybe_dispatch_candidate_issues([], state), do: state
+
+  defp maybe_dispatch_candidate_issues(issues, state) when is_list(issues) do
+    case AppServer.sampling_preflight() do
+      :ok ->
+        choose_issues(issues, state)
+
+      {:error, reason} ->
+        Logger.error("Codex sampling preflight failed; skipping dispatch this cycle: #{inspect(reason)}")
         state
     end
   end

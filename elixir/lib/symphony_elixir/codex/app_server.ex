@@ -5,6 +5,7 @@ defmodule SymphonyElixir.Codex.AppServer do
 
   require Logger
   alias SymphonyElixir.{Codex.DynamicTool, Config}
+  alias SymphonyElixir.Linear.Issue
 
   @initialize_id 1
   @thread_start_id 2
@@ -12,6 +13,8 @@ defmodule SymphonyElixir.Codex.AppServer do
   @port_line_bytes 1_048_576
   @max_stream_log_bytes 1_000
   @non_interactive_tool_input_answer "This is a non-interactive session. Operator input is unavailable."
+  @preflight_turn_timeout_ms 15_000
+  @preflight_prompt "Reply with the single word OK."
 
   @type session :: %{
           port: port(),
@@ -33,6 +36,48 @@ defmodule SymphonyElixir.Codex.AppServer do
         stop_session(session)
       end
     end
+  end
+
+  @spec sampling_preflight(Path.t() | nil, keyword()) :: :ok | {:error, term()}
+  def sampling_preflight(workspace \\ nil, opts \\ []) do
+    workspace = preflight_workspace(workspace)
+    default_timeout_ms = min(Config.codex_turn_timeout_ms(), @preflight_turn_timeout_ms)
+    turn_timeout_ms = Keyword.get(opts, :turn_timeout_ms, default_timeout_ms)
+    prompt = Keyword.get(opts, :prompt, @preflight_prompt)
+    collector_ref = make_ref()
+    owner = self()
+    File.mkdir_p!(workspace)
+
+    issue = %Issue{
+      id: "codex-preflight",
+      identifier: "CODEX-PREFLIGHT",
+      title: "Codex sampling preflight",
+      description: "Verify that Codex can complete a sampled turn before issue dispatch.",
+      state: "In Progress",
+      url: "https://example.invalid/codex-preflight",
+      labels: ["preflight"]
+    }
+
+    result =
+      run(workspace, prompt, issue,
+        turn_timeout_ms: turn_timeout_ms,
+        on_message: fn message -> send(owner, {:codex_preflight_message, collector_ref, message}) end
+      )
+
+    failures = collect_preflight_failures(collector_ref, [])
+
+    case {result, failures} do
+      {{:ok, _result}, []} ->
+        :ok
+
+      {{:ok, _result}, [reason | _]} ->
+        {:error, {:sampling_preflight_failed, reason}}
+
+      {{:error, reason}, _} ->
+        {:error, {:sampling_preflight_failed, reason}}
+    end
+  rescue
+    error -> {:error, {:sampling_preflight_failed, Exception.message(error)}}
   end
 
   @spec start_session(Path.t()) :: {:ok, session()} | {:error, term()}
@@ -101,7 +146,9 @@ defmodule SymphonyElixir.Codex.AppServer do
           metadata
         )
 
-        case await_turn_completion(port, on_message, tool_executor, auto_approve_requests) do
+        turn_timeout_ms = Keyword.get(opts, :turn_timeout_ms, Config.codex_turn_timeout_ms())
+
+        case await_turn_completion(port, on_message, tool_executor, auto_approve_requests, turn_timeout_ms) do
           {:ok, result} ->
             Logger.info("Codex session completed for #{issue_context(issue)} session_id=#{session_id}")
 
@@ -276,8 +323,8 @@ defmodule SymphonyElixir.Codex.AppServer do
     end
   end
 
-  defp await_turn_completion(port, on_message, tool_executor, auto_approve_requests) do
-    receive_loop(port, on_message, Config.codex_turn_timeout_ms(), "", tool_executor, auto_approve_requests)
+  defp await_turn_completion(port, on_message, tool_executor, auto_approve_requests, timeout_ms) do
+    receive_loop(port, on_message, timeout_ms, "", tool_executor, auto_approve_requests)
   end
 
   defp receive_loop(port, on_message, timeout_ms, pending_line, tool_executor, auto_approve_requests) do
@@ -448,9 +495,11 @@ defmodule SymphonyElixir.Codex.AppServer do
 
           {:error, {:turn_input_required, payload}}
         else
+          event = notification_event(method)
+
           emit_message(
             on_message,
-            :notification,
+            event,
             %{
               payload: payload,
               raw: payload_string
@@ -458,7 +507,7 @@ defmodule SymphonyElixir.Codex.AppServer do
             metadata
           )
 
-          Logger.debug("Codex notification: #{inspect(method)}")
+          log_notification_event(event, method, payload)
           receive_loop(port, on_message, timeout_ms, "", tool_executor, auto_approve_requests)
         end
     end
@@ -878,6 +927,113 @@ defmodule SymphonyElixir.Codex.AppServer do
       end
     end
   end
+
+  defp preflight_workspace(nil) do
+    Path.join(Config.workspace_root(), ".codex-preflight")
+  end
+
+  defp preflight_workspace(workspace), do: Path.expand(workspace)
+
+  defp notification_event("codex/event/stream_error"), do: :stream_error
+  defp notification_event("codex/event/error"), do: :codex_error
+  defp notification_event("error"), do: :codex_error
+  defp notification_event(_method), do: :notification
+
+  defp log_notification_event(:notification, method, _payload) do
+    Logger.debug("Codex notification: #{inspect(method)}")
+  end
+
+  defp log_notification_event(event, method, payload) do
+    summary =
+      payload
+      |> transport_error_summary()
+      |> case do
+        nil -> inspect(method)
+        detail -> "#{method}: #{detail}"
+      end
+
+    Logger.warning("Codex #{event}: #{summary}")
+  end
+
+  defp transport_error_summary(payload) when is_map(payload) do
+    [
+      ["params", "error", "message"],
+      [:params, :error, :message],
+      ["params", "msg", "message"],
+      [:params, :msg, :message],
+      ["params", "msg", "error", "message"],
+      [:params, :msg, :error, :message],
+      ["params", "msg", "payload", "error", "message"],
+      [:params, :msg, :payload, :error, :message],
+      ["params", "msg", "payload", "message"],
+      [:params, :msg, :payload, :message]
+    ]
+    |> Enum.find_value(fn path ->
+      case get_in(payload, List.wrap(path)) do
+        value when is_binary(value) ->
+          trimmed = String.trim(value)
+          if trimmed == "", do: nil, else: trimmed
+
+        _ ->
+          nil
+      end
+    end)
+  end
+
+  defp transport_error_summary(_payload), do: nil
+
+  defp collect_preflight_failures(collector_ref, acc) do
+    receive do
+      {:codex_preflight_message, ^collector_ref, message} ->
+        acc =
+          case preflight_failure_reason(message) do
+            nil -> acc
+            reason -> [reason | acc]
+          end
+
+        collect_preflight_failures(collector_ref, acc)
+    after
+      0 ->
+        Enum.reverse(acc)
+    end
+  end
+
+  defp preflight_failure_reason(%{event: :stream_error, payload: payload}) do
+    {:stream_error, transport_error_summary(payload) || "transport stream error"}
+  end
+
+  defp preflight_failure_reason(%{event: :codex_error, payload: payload}) do
+    {:codex_error, transport_error_summary(payload) || "codex error"}
+  end
+
+  defp preflight_failure_reason(%{event: :turn_failed, details: details}),
+    do: {:turn_failed, details || "turn failed"}
+
+  defp preflight_failure_reason(%{event: :turn_cancelled}),
+    do: {:turn_cancelled, "turn cancelled"}
+
+  defp preflight_failure_reason(%{event: :turn_ended_with_error, reason: reason}),
+    do: {:turn_error, reason}
+
+  defp preflight_failure_reason(%{event: :startup_failed, reason: reason}),
+    do: {:startup_failed, reason}
+
+  defp preflight_failure_reason(%{event: :malformed, payload: payload}) do
+    if benign_preflight_stream_noise?(payload) do
+      nil
+    else
+      {:malformed, payload}
+    end
+  end
+
+  defp preflight_failure_reason(_message), do: nil
+
+  defp benign_preflight_stream_noise?(payload) when is_binary(payload) do
+    String.contains?(payload, "codex_core::shell_snapshot: Failed to delete shell snapshot") or
+      String.contains?(payload, "codex_core::codex: stream disconnected - retrying sampling request")
+  end
+
+  defp benign_preflight_stream_noise?(_payload), do: false
 
   defp issue_context(%{id: issue_id, identifier: identifier}) do
     "issue_id=#{issue_id} issue_identifier=#{identifier}"

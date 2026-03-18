@@ -1142,6 +1142,12 @@ defmodule SymphonyElixir.StatusDashboard do
   defp humanize_codex_event(:unsupported_tool_call, _message, payload),
     do: humanize_dynamic_tool_event("unsupported dynamic tool call rejected", payload)
 
+  defp humanize_codex_event(:stream_error, _message, payload),
+    do: humanize_transport_issue("stream error", payload)
+
+  defp humanize_codex_event(:codex_error, _message, payload),
+    do: humanize_transport_issue("codex error", payload)
+
   defp humanize_codex_event(:turn_ended_with_error, message, _payload), do: "turn ended with error: #{format_reason(message)}"
   defp humanize_codex_event(:startup_failed, message, _payload), do: "startup failed: #{format_reason(message)}"
   defp humanize_codex_event(:turn_failed, _message, payload), do: humanize_codex_method("turn/failed", payload)
@@ -1256,6 +1262,8 @@ defmodule SymphonyElixir.StatusDashboard do
   end
 
   defp humanize_codex_method("turn/cancelled", _payload), do: "turn cancelled"
+
+  defp humanize_codex_method("error", payload), do: humanize_transport_issue("codex error", payload)
 
   defp humanize_codex_method("turn/diff/updated", payload) do
     diff =
@@ -1502,6 +1510,8 @@ defmodule SymphonyElixir.StatusDashboard do
   defp humanize_codex_wrapper_event("exec_command_output_delta", _payload), do: "command output streaming"
   defp humanize_codex_wrapper_event("mcp_tool_call_begin", _payload), do: "mcp tool call started"
   defp humanize_codex_wrapper_event("mcp_tool_call_end", _payload), do: "mcp tool call completed"
+  defp humanize_codex_wrapper_event("stream_error", payload), do: humanize_transport_issue("stream error", payload)
+  defp humanize_codex_wrapper_event("error", payload), do: humanize_transport_issue("codex error", payload)
 
   defp humanize_codex_wrapper_event("token_count", payload) do
     usage = extract_first_path(payload, token_usage_paths())
@@ -1551,6 +1561,37 @@ defmodule SymphonyElixir.StatusDashboard do
       "command completed (exit #{exit_code})"
     else
       "command completed"
+    end
+  end
+
+  defp humanize_transport_issue(label, payload) do
+    case extract_transport_error_detail(payload) do
+      nil -> label
+      detail -> "#{label}: #{detail}"
+    end
+  end
+
+  defp extract_transport_error_detail(payload) do
+    payload
+    |> extract_first_path([
+      ["params", "error", "message"],
+      [:params, :error, :message],
+      ["params", "msg", "message"],
+      [:params, :msg, :message],
+      ["params", "msg", "error", "message"],
+      [:params, :msg, :error, :message],
+      ["params", "msg", "payload", "error", "message"],
+      [:params, :msg, :payload, :error, :message],
+      ["params", "msg", "payload", "message"],
+      [:params, :msg, :payload, :message]
+    ])
+    |> case do
+      value when is_binary(value) ->
+        trimmed = String.trim(value)
+        if trimmed == "", do: nil, else: inline_text(trimmed)
+
+      _ ->
+        nil
     end
   end
 

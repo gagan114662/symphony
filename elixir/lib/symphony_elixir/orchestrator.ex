@@ -303,6 +303,12 @@ defmodule SymphonyElixir.Orchestrator do
     sort_issues_for_dispatch(issues)
   end
 
+  @doc false
+  @spec transition_issue_to_started_state_for_test(Issue.t() | term()) :: Issue.t() | term()
+  def transition_issue_to_started_state_for_test(issue) do
+    transition_issue_to_started_state(issue)
+  end
+
   defp reconcile_running_issue_states([], state, _active_states, _terminal_states), do: state
 
   defp reconcile_running_issue_states([issue | rest], state, active_states, terminal_states) do
@@ -619,6 +625,7 @@ defmodule SymphonyElixir.Orchestrator do
          end) do
       {:ok, pid} ->
         ref = Process.monitor(pid)
+        issue = transition_issue_to_started_state(issue)
 
         Logger.info("Dispatching issue to agent: #{issue_context(issue)} pid=#{inspect(pid)} attempt=#{inspect(attempt)}")
 
@@ -661,6 +668,32 @@ defmodule SymphonyElixir.Orchestrator do
         })
     end
   end
+
+  defp transition_issue_to_started_state(%Issue{id: issue_id, state: state} = issue)
+       when is_binary(issue_id) and is_binary(state) do
+    if transition_to_in_progress?(state) do
+      case Tracker.update_issue_state(issue_id, "In Progress") do
+        :ok ->
+          %{issue | state: "In Progress"}
+
+        {:error, reason} ->
+          Logger.warning("Failed to move issue into In Progress on dispatch: #{issue_context(issue)} reason=#{inspect(reason)}")
+
+          issue
+      end
+    else
+      issue
+    end
+  end
+
+  defp transition_issue_to_started_state(issue), do: issue
+
+  defp transition_to_in_progress?(state) when is_binary(state) do
+    normalized_state = normalize_issue_state(state)
+    normalized_state in ["todo", "ai delegated"]
+  end
+
+  defp transition_to_in_progress?(_state), do: false
 
   defp revalidate_issue_for_dispatch(%Issue{id: issue_id}, issue_fetcher, terminal_states)
        when is_binary(issue_id) and is_function(issue_fetcher, 1) do

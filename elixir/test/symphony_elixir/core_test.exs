@@ -596,7 +596,8 @@ defmodule SymphonyElixir.CoreTest do
       write_workflow_file!(Workflow.workflow_file_path(),
         tracker_kind: "memory",
         workspace_root: workspace_root,
-        codex_command: "#{codex_binary} app-server"
+        codex_command: "#{codex_binary} app-server",
+        max_turns: 1
       )
 
       log =
@@ -627,6 +628,28 @@ defmodule SymphonyElixir.CoreTest do
       File.rm_rf(test_root)
       Application.delete_env(:symphony_elixir, :memory_tracker_issues)
     end
+  end
+
+  test "orchestrator moves todo issues to in progress when dispatch starts" do
+    Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
+    write_workflow_file!(Workflow.workflow_file_path(), tracker_kind: "memory")
+
+    issue = %Issue{
+      id: "issue-dispatch-transition",
+      identifier: "MT-710",
+      title: "Move to in progress",
+      description: "Dispatch should transition state",
+      state: "Todo",
+      url: "https://example.org/issues/MT-710",
+      labels: ["automation"]
+    }
+
+    updated_issue = Orchestrator.transition_issue_to_started_state_for_test(issue)
+
+    assert updated_issue.state == "In Progress"
+    assert_receive {:memory_tracker_state_update, "issue-dispatch-transition", "In Progress"}
+
+    Application.delete_env(:symphony_elixir, :memory_tracker_recipient)
   end
 
   defp assert_due_in_range(due_at_ms, min_remaining_ms, max_remaining_ms) do
